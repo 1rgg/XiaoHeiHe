@@ -14009,8 +14009,8 @@
 // 信息流点击捕获、行高同步、左侧菜单与快捷屏蔽。
 // 本文件由原入口文件等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
   // —— 首页推荐去重：同一 linkId 在 3 天内只展示一次，减少“过几天又推同样内容”。 ——
-  const BXH_FEED_DEDUPE_STORAGE_KEY = "bxh.feedDedupe.seen.v1";
-  const BXH_FEED_DEDUPE_ENABLED_KEY = "bxh.feedDedupe.enabled";
+  const BXH_FEED_DEDUPE_STORAGE_KEY = "better-xiaoheihe.feedDedupe.v1";
+  const BXH_FEED_DEDUPE_ENABLED_KEY = "better-xiaoheihe.feedDedupe.enabled";
   const BXH_FEED_DEDUPE_TTL_DAYS = 3;
   const BXH_FEED_DEDUPE_MAX_ENTRIES = 800;
   const bxhFeedDedupeTtlMs = BXH_FEED_DEDUPE_TTL_DAYS * 86400000;
