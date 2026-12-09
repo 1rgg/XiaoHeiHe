@@ -1,5 +1,143 @@
 // 信息流点击捕获、行高同步、左侧菜单与快捷屏蔽。
 // 本文件由原入口文件等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
+  // —— 首页推荐去重：同一 linkId 在 3 天内只展示一次，减少“过几天又推同样内容”。 ——
+  const BXH_FEED_DEDUPE_STORAGE_KEY = "bxh.feedDedupe.seen.v1";
+  const BXH_FEED_DEDUPE_ENABLED_KEY = "bxh.feedDedupe.enabled";
+  const BXH_FEED_DEDUPE_TTL_DAYS = 3;
+  const BXH_FEED_DEDUPE_MAX_ENTRIES = 800;
+  const bxhFeedDedupeTtlMs = BXH_FEED_DEDUPE_TTL_DAYS * 86400000;
+  const bxhFeedDedupeSession = new Set();
+  let bxhFeedDedupeSeen = loadBxhFeedDedupeSeen();
+  let bxhFeedDedupeSaveTimer = 0;
+
+  function isBxhFeedDedupeEnabled() {
+    try {
+      return window.localStorage.getItem(BXH_FEED_DEDUPE_ENABLED_KEY) !== "0";
+    } catch (error) {
+      return true;
+    }
+  }
+
+  function loadBxhFeedDedupeSeen() {
+    try {
+      const raw = window.localStorage.getItem(BXH_FEED_DEDUPE_STORAGE_KEY);
+      if (!raw) {
+        return new Map();
+      }
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      const map = new Map();
+      Object.keys(parsed || {}).forEach((id) => {
+        const ts = Number(parsed[id]);
+        if (Number.isFinite(ts) && now - ts < bxhFeedDedupeTtlMs) {
+          map.set(String(id), ts);
+        }
+      });
+      return map;
+    } catch (error) {
+      return new Map();
+    }
+  }
+
+  function scheduleBxhFeedDedupeSave() {
+    if (bxhFeedDedupeSaveTimer) {
+      return;
+    }
+    bxhFeedDedupeSaveTimer = window.setTimeout(() => {
+      bxhFeedDedupeSaveTimer = 0;
+      try {
+        const now = Date.now();
+        const entries = [...bxhFeedDedupeSeen.entries()]
+          .filter((entry) => now - entry[1] < bxhFeedDedupeTtlMs)
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, BXH_FEED_DEDUPE_MAX_ENTRIES);
+        bxhFeedDedupeSeen = new Map(entries);
+        const data = {};
+        entries.forEach((entry) => {
+          data[entry[0]] = entry[1];
+        });
+        window.localStorage.setItem(BXH_FEED_DEDUPE_STORAGE_KEY, JSON.stringify(data));
+      } catch (error) {
+        // 存储异常时退化为仅会话级去重。
+      }
+    }, 1500);
+  }
+
+  function markBxhFeedDedupeSeen(linkId) {
+    if (!linkId) {
+      return;
+    }
+    const id = String(linkId);
+    bxhFeedDedupeSession.add(id);
+    bxhFeedDedupeSeen.set(id, Date.now());
+    scheduleBxhFeedDedupeSave();
+  }
+
+  function isBxhFeedDedupeDuplicate(linkId) {
+    if (!isBxhFeedDedupeEnabled()) {
+      return false;
+    }
+    const id = String(linkId);
+    if (bxhFeedDedupeSession.has(id)) {
+      return true;
+    }
+    const ts = bxhFeedDedupeSeen.get(id);
+    return Boolean(ts) && Date.now() - ts < bxhFeedDedupeTtlMs;
+  }
+
+  function shouldHideBxhFeedDuplicate(item, linkId) {
+    if (!document.documentElement.classList.contains(HOME_LAYOUT_CLASS)) {
+      return false;
+    }
+    if (item.dataset.bxhDedupeForce === "1") {
+      return false;
+    }
+    if (!linkId || item.closest("." + ROW_CLASS)) {
+      return false;
+    }
+    if (item.parentElement?.classList.contains("search-result__link")) {
+      return false;
+    }
+    return isBxhFeedDedupeDuplicate(linkId);
+  }
+
+  function revealBxhFeedDuplicateItem(item) {
+    if (!item || !item.isConnected) {
+      return;
+    }
+    delete item.dataset.bxhDuplicateLinkId;
+    const target = item.closest("." + ROW_CLASS) || item;
+    target.classList.remove("better-xiaoheihe-feed-row--dedupe-hidden");
+    target.style.removeProperty("display");
+    item.dataset.bxhDedupeForce = "1";
+    enhanceFeedItem(item);
+  }
+
+  function ensureBxhFeedNotAllHidden() {
+    if (!isBxhFeedDedupeEnabled()) {
+      return;
+    }
+    const hidden = [...document.querySelectorAll("[data-bxh-duplicate-link-id]")];
+    if (!hidden.length) {
+      return;
+    }
+    const visibleCount = [...document.querySelectorAll("." + ROW_CLASS)]
+      .filter((row) => !row.classList.contains("better-xiaoheihe-feed-row--dedupe-hidden") && row.style.display !== "none")
+      .length;
+    if (visibleCount >= 4) {
+      return;
+    }
+    // 整屏几乎都被去重掉时，放回最近若干条，避免首页看起来是空的。
+    hidden.slice(0, 8).forEach((item) => revealBxhFeedDuplicateItem(item));
+  }
+
+  function hideBxhFeedDuplicateItem(item, linkId) {
+    item.dataset.bxhDuplicateLinkId = String(linkId);
+    const target = item.closest("." + ROW_CLASS) || item;
+    target.classList.add("better-xiaoheihe-feed-row--dedupe-hidden");
+    target.style.setProperty("display", "none", "important");
+  }
+
   function bindFeedItemActions(item, linkId) {
     if (item.dataset.betterActionsBound === "1") {
       return;
@@ -420,9 +558,22 @@
       return;
     }
 
+    if (item.dataset.bxhDuplicateLinkId) {
+      return;
+    }
+
     const linkId = getLinkIdFromItem(item);
     if (!linkId) {
       return;
+    }
+
+    if (shouldHideBxhFeedDuplicate(item, linkId)) {
+      hideBxhFeedDuplicateItem(item, linkId);
+      return;
+    }
+
+    if (document.documentElement.classList.contains(HOME_LAYOUT_CLASS)) {
+      markBxhFeedDedupeSeen(linkId);
     }
 
     item.dataset.bxhLinkId = linkId;
@@ -459,11 +610,12 @@
     // 只增强尚未处理的新帖子；已增强项由各自的事件/缓存回调增量更新。
     // 原实现每次都对全部帖子 forEach 并 refreshFeedItemFilters，开销随已加载帖子数 O(N) 增长，是越用越卡的主因。
     document.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
-      if (item.closest(`.${ROW_CLASS}`)) {
+      if (item.closest(`.${ROW_CLASS}`) || item.dataset.bxhDuplicateLinkId) {
         return;
       }
       enhanceFeedItem(item);
     });
+    ensureBxhFeedNotAllHidden();
   }
 
   function refreshFeedItemFilters() {
