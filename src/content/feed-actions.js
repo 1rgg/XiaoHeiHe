@@ -178,33 +178,52 @@
     }, 0);
   }
 
-  function syncRowHeight(row) {
-    if (!row) {
-      return;
-    }
+  const pendingRowHeightSyncs = new Set();
+  let rowHeightSyncFrame = 0;
 
+  function measureRowHeight(row) {
     const item = getRowFeedItem(row);
     if (!item) {
-      return;
+      return "";
     }
-
     const height = Math.ceil(item.getBoundingClientRect().height);
-    if (height > 0) {
-      const nextValue = `${height}px`;
-      if (row.style.getPropertyValue("--better-row-height") !== nextValue) {
-        row.style.setProperty("--better-row-height", nextValue);
+    return height > 0 ? (height + "px") : "";
+  }
+
+  function flushRowHeightSyncs() {
+    rowHeightSyncFrame = 0;
+    const rows = [...pendingRowHeightSyncs];
+    pendingRowHeightSyncs.clear();
+    const updates = [];
+    rows.forEach((row) => {
+      if (!row || !row.isConnected) {
+        return;
       }
-    }
+      const value = measureRowHeight(row);
+      if (value) {
+        updates.push([row, value]);
+      }
+    });
+    updates.forEach(([row, value]) => {
+      if (row.style.getPropertyValue("--better-row-height") !== value) {
+        row.style.setProperty("--better-row-height", value);
+      }
+    });
   }
 
   function scheduleRowHeightSync(row) {
     if (!row) {
       return;
     }
+    pendingRowHeightSyncs.add(row);
+    if (!rowHeightSyncFrame) {
+      rowHeightSyncFrame = window.requestAnimationFrame(flushRowHeightSyncs);
+    }
+  }
 
-    window.requestAnimationFrame(() => {
-      syncRowHeight(row);
-    });
+  // 统一走批量调度，保留 syncRowHeight 名称以兼容旧调用点。
+  function syncRowHeight(row) {
+    scheduleRowHeightSync(row);
   }
 
   function observeRowHeight(row, item) {
@@ -215,7 +234,7 @@
     if (!rowResizeObserver && window.ResizeObserver) {
       rowResizeObserver = new ResizeObserver((entries) => {
         entries.forEach((entry) => {
-          syncRowHeight(entry.target.closest(`.${ROW_CLASS}`));
+          scheduleRowHeightSync(entry.target.closest("." + ROW_CLASS));
         });
       });
     }
@@ -226,11 +245,12 @@
         return;
       }
 
-      image.addEventListener("load", () => syncRowHeight(row), { once: true });
-      image.addEventListener("error", () => syncRowHeight(row), { once: true });
+      image.addEventListener("load", () => scheduleRowHeightSync(row), { once: true });
+      image.addEventListener("error", () => scheduleRowHeightSync(row), { once: true });
     });
     scheduleRowHeightSync(row);
   }
+
 
   // 离开信息流/路由切换时释放观察器，避免已移除节点被 ResizeObserver/IntersectionObserver 长期强引用。
   function releaseFeedObservers() {
@@ -242,7 +262,13 @@
       previewObserver.disconnect();
       previewObserver = null;
     }
+    pendingRowHeightSyncs.clear();
+    if (rowHeightSyncFrame) {
+      window.cancelAnimationFrame(rowHeightSyncFrame);
+      rowHeightSyncFrame = 0;
+    }
   }
+
 
   function getRowFeedItem(row) {
     return row?.querySelector(":scope > .hb-cpt__bbs-list-content")

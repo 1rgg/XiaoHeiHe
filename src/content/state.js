@@ -376,8 +376,15 @@
     return normalizeFeedLayout(settings?.home);
   }
 
+  let lastAppliedFeedLayoutKey = "";
+
   function applyFeedLayoutSettings() {
     const layout = feedLayoutSettings;
+    const layoutKey = layout.totalWidth + "|" + layout.postWidth;
+    if (layoutKey === lastAppliedFeedLayoutKey) {
+      return;
+    }
+    lastAppliedFeedLayoutKey = layoutKey;
     const commentRatio = (100 - layout.postWidth) / 100;
     const root = document.documentElement;
     root.style.setProperty("--better-feed-total-width", `${layout.totalWidth}vw`);

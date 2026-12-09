@@ -1,5 +1,12 @@
 // 帖子详情页评论过滤、排序和详情页 AI 总结入口。
 // 本文件由原入口文件等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
+  function setCommentDisplay(element, hidden) {
+    const nextDisplay = hidden ? "none" : "";
+    if (element.style.display !== nextDisplay) {
+      element.style.display = nextDisplay;
+    }
+  }
+
   function filterLinkPageComments() {
     if (!isLinkPage()) {
       return 0;
@@ -7,52 +14,48 @@
 
     let hiddenCount = 0;
 
-    // Iterate over all top-level comment containers
-    document.querySelectorAll('.link-comment__list .link-comment__comment-item').forEach(topLevelItem => {
-      // Reset display style for the top-level item and all its replies before re-evaluating
-      topLevelItem.style.display = '';
-      topLevelItem.querySelectorAll('.comment-children-item').forEach(reply => {
-        reply.style.display = '';
-      });
-
-      // Check the top-level comment itself
+    document.querySelectorAll('.link-comment__list .link-comment__comment-item').forEach((topLevelItem) => {
       const topLevelUsernameEl = topLevelItem.querySelector('.info-box__username');
       const topLevelContentEl = topLevelItem.querySelector('.comment-item__content');
       const topLevelUsername = topLevelUsernameEl?.textContent?.trim() || '';
       const topLevelContentText = topLevelContentEl?.textContent?.trim() || '';
       const topLevelUserLevel = getLevelFromElement(topLevelItem);
-      
-      // A comment is considered "CY" if its content has the 'cy' class or the username contains 'cy'
+
       const isTopLevelCy = topLevelContentEl?.classList.contains('cy') || topLevelUsername.toLowerCase().includes('cy');
       const isTopLevelBlocked = isBlockedByKeyword({ text: topLevelContentText, user: { username: topLevelUsername } });
       const isTopLevelBlockedByLevel = shouldHideByLevel(topLevelUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
+      const hideTopLevel = (hideCyComments && isTopLevelCy) || isTopLevelBlocked || isTopLevelBlockedByLevel;
 
-      if ((hideCyComments && isTopLevelCy) || isTopLevelBlocked || isTopLevelBlockedByLevel) {
-        topLevelItem.style.display = 'none';
-        hiddenCount++; // Count the hidden top-level comment
-      } else {
-        // If top-level is not hidden, check its replies individually
-        topLevelItem.querySelectorAll('.comment-children-item').forEach(replyItem => {
-          const replyUsernameEl = replyItem.querySelector('.children-item__comment-creator');
-          const replyContentEl = replyItem.querySelector('.children-item__comment-content');
-          const replyUsername = replyUsernameEl?.textContent?.trim() || '';
-          const replyContentText = replyContentEl?.textContent?.trim() || '';
-          const replyUserLevel = getLevelFromElement(replyItem);
-
-          const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
-          const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
-          const isReplyBlockedByLevel = shouldHideByLevel(replyUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
-
-          if ((hideCyComments && isReplyCy) || isReplyBlocked || isReplyBlockedByLevel) {
-            replyItem.style.display = 'none';
-            hiddenCount++; // Count each hidden reply
-          }
-        });
+      // 仅在值变化时写 style.display，避免每次追加评论都对全部评论重置样式触发整页重排。
+      setCommentDisplay(topLevelItem, hideTopLevel);
+      if (hideTopLevel) {
+        hiddenCount++;
+        topLevelItem.querySelectorAll('.comment-children-item').forEach((reply) => setCommentDisplay(reply, false));
+        return;
       }
+
+      topLevelItem.querySelectorAll('.comment-children-item').forEach((replyItem) => {
+        const replyUsernameEl = replyItem.querySelector('.children-item__comment-creator');
+        const replyContentEl = replyItem.querySelector('.children-item__comment-content');
+        const replyUsername = replyUsernameEl?.textContent?.trim() || '';
+        const replyContentText = replyContentEl?.textContent?.trim() || '';
+        const replyUserLevel = getLevelFromElement(replyItem);
+
+        const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
+        const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
+        const isReplyBlockedByLevel = shouldHideByLevel(replyUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
+        const hideReply = (hideCyComments && isReplyCy) || isReplyBlocked || isReplyBlockedByLevel;
+
+        setCommentDisplay(replyItem, hideReply);
+        if (hideReply) {
+          hiddenCount++;
+        }
+      });
     });
 
     return hiddenCount;
   }
+
 
   function getLinkPageCommentOriginalIndex(item) {
     if (!item.dataset.betterOriginalIndex) {

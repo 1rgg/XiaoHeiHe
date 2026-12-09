@@ -564,8 +564,15 @@
     return normalizeFeedLayout(settings?.home);
   }
 
+  let lastAppliedFeedLayoutKey = "";
+
   function applyFeedLayoutSettings() {
     const layout = feedLayoutSettings;
+    const layoutKey = layout.totalWidth + "|" + layout.postWidth;
+    if (layoutKey === lastAppliedFeedLayoutKey) {
+      return;
+    }
+    lastAppliedFeedLayoutKey = layoutKey;
     const commentRatio = (100 - layout.postWidth) / 100;
     const root = document.documentElement;
     root.style.setProperty("--better-feed-total-width", `${layout.totalWidth}vw`);
@@ -8358,13 +8365,18 @@
 // 本文件由上一级模块继续等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
   function removeRightContent() {
     document.querySelectorAll(RIGHT_CONTENT_SELECTOR).forEach((node) => {
-      if (node.closest(`.${HOT_SEARCH_SIDEBAR_CLASS}`)) {
-        node.style.removeProperty("display");
+      if (node.closest("." + HOT_SEARCH_SIDEBAR_CLASS)) {
+        if (node.style.getPropertyValue("display")) {
+          node.style.removeProperty("display");
+        }
         return;
       }
-      node.style.display = "none";
+      if (node.style.display !== "none") {
+        node.style.display = "none";
+      }
     });
   }
+
 
   function setHotSearchSidebarOpen(sidebar, isOpen) {
     sidebar.classList.toggle(HOT_SEARCH_SIDEBAR_OPEN_CLASS, isOpen);
@@ -14174,33 +14186,52 @@
     }, 0);
   }
 
-  function syncRowHeight(row) {
-    if (!row) {
-      return;
-    }
+  const pendingRowHeightSyncs = new Set();
+  let rowHeightSyncFrame = 0;
 
+  function measureRowHeight(row) {
     const item = getRowFeedItem(row);
     if (!item) {
-      return;
+      return "";
     }
-
     const height = Math.ceil(item.getBoundingClientRect().height);
-    if (height > 0) {
-      const nextValue = `${height}px`;
-      if (row.style.getPropertyValue("--better-row-height") !== nextValue) {
-        row.style.setProperty("--better-row-height", nextValue);
+    return height > 0 ? (height + "px") : "";
+  }
+
+  function flushRowHeightSyncs() {
+    rowHeightSyncFrame = 0;
+    const rows = [...pendingRowHeightSyncs];
+    pendingRowHeightSyncs.clear();
+    const updates = [];
+    rows.forEach((row) => {
+      if (!row || !row.isConnected) {
+        return;
       }
-    }
+      const value = measureRowHeight(row);
+      if (value) {
+        updates.push([row, value]);
+      }
+    });
+    updates.forEach(([row, value]) => {
+      if (row.style.getPropertyValue("--better-row-height") !== value) {
+        row.style.setProperty("--better-row-height", value);
+      }
+    });
   }
 
   function scheduleRowHeightSync(row) {
     if (!row) {
       return;
     }
+    pendingRowHeightSyncs.add(row);
+    if (!rowHeightSyncFrame) {
+      rowHeightSyncFrame = window.requestAnimationFrame(flushRowHeightSyncs);
+    }
+  }
 
-    window.requestAnimationFrame(() => {
-      syncRowHeight(row);
-    });
+  // 统一走批量调度，保留 syncRowHeight 名称以兼容旧调用点。
+  function syncRowHeight(row) {
+    scheduleRowHeightSync(row);
   }
 
   function observeRowHeight(row, item) {
@@ -14211,7 +14242,7 @@
     if (!rowResizeObserver && window.ResizeObserver) {
       rowResizeObserver = new ResizeObserver((entries) => {
         entries.forEach((entry) => {
-          syncRowHeight(entry.target.closest(`.${ROW_CLASS}`));
+          scheduleRowHeightSync(entry.target.closest("." + ROW_CLASS));
         });
       });
     }
@@ -14222,11 +14253,12 @@
         return;
       }
 
-      image.addEventListener("load", () => syncRowHeight(row), { once: true });
-      image.addEventListener("error", () => syncRowHeight(row), { once: true });
+      image.addEventListener("load", () => scheduleRowHeightSync(row), { once: true });
+      image.addEventListener("error", () => scheduleRowHeightSync(row), { once: true });
     });
     scheduleRowHeightSync(row);
   }
+
 
   // 离开信息流/路由切换时释放观察器，避免已移除节点被 ResizeObserver/IntersectionObserver 长期强引用。
   function releaseFeedObservers() {
@@ -14238,7 +14270,13 @@
       previewObserver.disconnect();
       previewObserver = null;
     }
+    pendingRowHeightSyncs.clear();
+    if (rowHeightSyncFrame) {
+      window.cancelAnimationFrame(rowHeightSyncFrame);
+      rowHeightSyncFrame = 0;
+    }
   }
+
 
   function getRowFeedItem(row) {
     return row?.querySelector(":scope > .hb-cpt__bbs-list-content")
@@ -19034,6 +19072,13 @@
   // BEGIN src\content\link-page.js
 // 帖子详情页评论过滤、排序和详情页 AI 总结入口。
 // 本文件由原入口文件等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
+  function setCommentDisplay(element, hidden) {
+    const nextDisplay = hidden ? "none" : "";
+    if (element.style.display !== nextDisplay) {
+      element.style.display = nextDisplay;
+    }
+  }
+
   function filterLinkPageComments() {
     if (!isLinkPage()) {
       return 0;
@@ -19041,52 +19086,48 @@
 
     let hiddenCount = 0;
 
-    // Iterate over all top-level comment containers
-    document.querySelectorAll('.link-comment__list .link-comment__comment-item').forEach(topLevelItem => {
-      // Reset display style for the top-level item and all its replies before re-evaluating
-      topLevelItem.style.display = '';
-      topLevelItem.querySelectorAll('.comment-children-item').forEach(reply => {
-        reply.style.display = '';
-      });
-
-      // Check the top-level comment itself
+    document.querySelectorAll('.link-comment__list .link-comment__comment-item').forEach((topLevelItem) => {
       const topLevelUsernameEl = topLevelItem.querySelector('.info-box__username');
       const topLevelContentEl = topLevelItem.querySelector('.comment-item__content');
       const topLevelUsername = topLevelUsernameEl?.textContent?.trim() || '';
       const topLevelContentText = topLevelContentEl?.textContent?.trim() || '';
       const topLevelUserLevel = getLevelFromElement(topLevelItem);
-      
-      // A comment is considered "CY" if its content has the 'cy' class or the username contains 'cy'
+
       const isTopLevelCy = topLevelContentEl?.classList.contains('cy') || topLevelUsername.toLowerCase().includes('cy');
       const isTopLevelBlocked = isBlockedByKeyword({ text: topLevelContentText, user: { username: topLevelUsername } });
       const isTopLevelBlockedByLevel = shouldHideByLevel(topLevelUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
+      const hideTopLevel = (hideCyComments && isTopLevelCy) || isTopLevelBlocked || isTopLevelBlockedByLevel;
 
-      if ((hideCyComments && isTopLevelCy) || isTopLevelBlocked || isTopLevelBlockedByLevel) {
-        topLevelItem.style.display = 'none';
-        hiddenCount++; // Count the hidden top-level comment
-      } else {
-        // If top-level is not hidden, check its replies individually
-        topLevelItem.querySelectorAll('.comment-children-item').forEach(replyItem => {
-          const replyUsernameEl = replyItem.querySelector('.children-item__comment-creator');
-          const replyContentEl = replyItem.querySelector('.children-item__comment-content');
-          const replyUsername = replyUsernameEl?.textContent?.trim() || '';
-          const replyContentText = replyContentEl?.textContent?.trim() || '';
-          const replyUserLevel = getLevelFromElement(replyItem);
-
-          const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
-          const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
-          const isReplyBlockedByLevel = shouldHideByLevel(replyUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
-
-          if ((hideCyComments && isReplyCy) || isReplyBlocked || isReplyBlockedByLevel) {
-            replyItem.style.display = 'none';
-            hiddenCount++; // Count each hidden reply
-          }
-        });
+      // 仅在值变化时写 style.display，避免每次追加评论都对全部评论重置样式触发整页重排。
+      setCommentDisplay(topLevelItem, hideTopLevel);
+      if (hideTopLevel) {
+        hiddenCount++;
+        topLevelItem.querySelectorAll('.comment-children-item').forEach((reply) => setCommentDisplay(reply, false));
+        return;
       }
+
+      topLevelItem.querySelectorAll('.comment-children-item').forEach((replyItem) => {
+        const replyUsernameEl = replyItem.querySelector('.children-item__comment-creator');
+        const replyContentEl = replyItem.querySelector('.children-item__comment-content');
+        const replyUsername = replyUsernameEl?.textContent?.trim() || '';
+        const replyContentText = replyContentEl?.textContent?.trim() || '';
+        const replyUserLevel = getLevelFromElement(replyItem);
+
+        const isReplyCy = replyContentEl?.classList.contains('cy') || replyUsername.toLowerCase().includes('cy');
+        const isReplyBlocked = isBlockedByKeyword({ text: replyContentText, user: { username: replyUsername } });
+        const isReplyBlockedByLevel = shouldHideByLevel(replyUserLevel, BLOCKED_KEYWORD_SCOPES.COMMENT);
+        const hideReply = (hideCyComments && isReplyCy) || isReplyBlocked || isReplyBlockedByLevel;
+
+        setCommentDisplay(replyItem, hideReply);
+        if (hideReply) {
+          hiddenCount++;
+        }
+      });
     });
 
     return hiddenCount;
   }
+
 
   function getLinkPageCommentOriginalIndex(item) {
     if (!item.dataset.betterOriginalIndex) {

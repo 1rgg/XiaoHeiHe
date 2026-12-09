@@ -2,13 +2,18 @@
 // 本文件由上一级模块继续等价拆分而来，请通过 scripts/build-source-bundles.ps1 重新生成入口文件。
   function removeRightContent() {
     document.querySelectorAll(RIGHT_CONTENT_SELECTOR).forEach((node) => {
-      if (node.closest(`.${HOT_SEARCH_SIDEBAR_CLASS}`)) {
-        node.style.removeProperty("display");
+      if (node.closest("." + HOT_SEARCH_SIDEBAR_CLASS)) {
+        if (node.style.getPropertyValue("display")) {
+          node.style.removeProperty("display");
+        }
         return;
       }
-      node.style.display = "none";
+      if (node.style.display !== "none") {
+        node.style.display = "none";
+      }
     });
   }
+
 
   function setHotSearchSidebarOpen(sidebar, isOpen) {
     sidebar.classList.toggle(HOT_SEARCH_SIDEBAR_OPEN_CLASS, isOpen);
