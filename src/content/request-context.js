@@ -193,7 +193,10 @@
     try {
       const observer = new PerformanceObserver((list) => {
         list.getEntries().forEach((entry) => {
-          captureApiParams(entry.name);
+          const name = entry.name;
+          if (name && (name.startsWith(API_ORIGIN) || name.startsWith(WORKSHOP_API_ORIGIN))) {
+            captureApiParams(name);
+          }
         });
       });
       observer.observe({ type: "resource", buffered: true });
@@ -208,7 +211,10 @@
     }
 
     window.performance.getEntriesByType("resource").forEach((entry) => {
-      captureApiParams(entry.name);
+      const name = entry.name;
+      if (name && (name.startsWith(API_ORIGIN) || name.startsWith(WORKSHOP_API_ORIGIN))) {
+        captureApiParams(name);
+      }
     });
   }
 

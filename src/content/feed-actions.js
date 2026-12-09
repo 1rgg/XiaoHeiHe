@@ -190,7 +190,10 @@
 
     const height = Math.ceil(item.getBoundingClientRect().height);
     if (height > 0) {
-      row.style.setProperty("--better-row-height", `${height}px`);
+      const nextValue = `${height}px`;
+      if (row.style.getPropertyValue("--better-row-height") !== nextValue) {
+        row.style.setProperty("--better-row-height", nextValue);
+      }
     }
   }
 
@@ -227,6 +230,18 @@
       image.addEventListener("error", () => syncRowHeight(row), { once: true });
     });
     scheduleRowHeightSync(row);
+  }
+
+  // 离开信息流/路由切换时释放观察器，避免已移除节点被 ResizeObserver/IntersectionObserver 长期强引用。
+  function releaseFeedObservers() {
+    if (rowResizeObserver) {
+      rowResizeObserver.disconnect();
+      rowResizeObserver = null;
+    }
+    if (previewObserver) {
+      previewObserver.disconnect();
+      previewObserver = null;
+    }
   }
 
   function getRowFeedItem(row) {
@@ -361,10 +376,13 @@
   }
 
   function updateFeedItemFallbackImages(linkId, detail) {
-    document.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
-      if (getLinkIdFromItem(item) === String(linkId)) {
-        ensureFeedItemFallbackImages(item, detail);
-      }
+    const id = String(linkId);
+    if (!id) {
+      return;
+    }
+    // 增强时已写入 data-bxh-link-id，这里精确查找对应帖子，避免每次缓存更新全量扫描（原为 O(N)）。
+    document.querySelectorAll(`[data-bxh-link-id="${id}"]`).forEach((item) => {
+      ensureFeedItemFallbackImages(item, detail);
     });
   }
 
@@ -381,6 +399,7 @@
       return;
     }
 
+    item.dataset.bxhLinkId = linkId;
     bindFeedItemActions(item, linkId);
     ensureAiSummaryButton(item);
     ensureFeedItemUserLevel(item);
@@ -411,9 +430,14 @@
   }
 
   function enhanceFeed() {
-    const items = document.querySelectorAll(FEED_ITEM_SELECTOR);
-    items.forEach(enhanceFeedItem);
-    refreshFeedItemFilters();
+    // 只增强尚未处理的新帖子；已增强项由各自的事件/缓存回调增量更新。
+    // 原实现每次都对全部帖子 forEach 并 refreshFeedItemFilters，开销随已加载帖子数 O(N) 增长，是越用越卡的主因。
+    document.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
+      if (item.closest(`.${ROW_CLASS}`)) {
+        return;
+      }
+      enhanceFeedItem(item);
+    });
   }
 
   function refreshFeedItemFilters() {

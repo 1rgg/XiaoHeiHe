@@ -26,6 +26,7 @@
       closeTopicBlockMenu();
       restoreLinkPageRelatedContent();
       resetBrowseHistoryRecordState();
+      releaseFeedObservers();
       lastHandledLinkPagePath = "";
       return;
     }
@@ -47,6 +48,7 @@
     moveSearchHotListToLeftSidebar();
     removeRightContent();
     if (isLinkPage()) {
+      releaseFeedObservers();
       if (isNewLinkPage) {
         removeLinkPageRelatedContent();
       }
@@ -82,6 +84,18 @@
       handlePage();
       handlingPage = false;
     });
+  }
+
+  // 合并高频 DOM 变动导致的重扫，避免每个微小的 childList 变化都全量重跑 handlePage。
+  let mutationRefreshTimer = null;
+  function scheduleMutationRefresh() {
+    if (mutationRefreshTimer) {
+      return;
+    }
+    mutationRefreshTimer = window.setTimeout(() => {
+      mutationRefreshTimer = null;
+      scheduleHandlePage();
+    }, 200);
   }
 
   function scheduleHandlePageAfterRoute() {
@@ -197,7 +211,7 @@
       }
       if (isLinkPage()) {
         if (shouldRefreshHeaderChromeForMutations(mutations)) {
-          scheduleHandlePage();
+          scheduleMutationRefresh();
         }
         if (shouldRefreshLinkPageForMutations(mutations)) {
           scheduleLinkPageFilterRefresh();
@@ -206,13 +220,12 @@
       }
 
       if (shouldRefreshHomePageForMutations(mutations)) {
-        scheduleHandlePage();
+        scheduleMutationRefresh();
         scheduleLinkPageFilterRefresh();
       }
     });
     observer.observe(document.documentElement, {
       childList: true,
-      characterData: true,
       subtree: true
     });
   }
@@ -446,16 +459,22 @@
         positionReplyEmojiPanel(form);
       }
     });
+    let scrollRepositionFrame = 0;
     window.addEventListener("scroll", (event) => {
       if (event.target instanceof Element && event.target.closest(".better-comment-preview__emoji-panel")) {
         return;
       }
-
-      const form = getOpenReplyEmojiForm();
-      if (form) {
-        positionReplyEmojiPanel(form);
+      if (scrollRepositionFrame) {
+        return;
       }
-    }, true);
+      scrollRepositionFrame = window.requestAnimationFrame(() => {
+        scrollRepositionFrame = 0;
+        const form = getOpenReplyEmojiForm();
+        if (form) {
+          positionReplyEmojiPanel(form);
+        }
+      });
+    }, { capture: true, passive: true });
   }
 
   function installAiSettingsSync() {

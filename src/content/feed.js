@@ -2094,8 +2094,13 @@
     }
 
     const shouldHide = shouldHideFeedItem(item);
-    row.hidden = shouldHide;
-    row.style.display = shouldHide ? "none" : "";
+    if (row.hidden !== shouldHide) {
+      row.hidden = shouldHide;
+    }
+    const nextDisplay = shouldHide ? "none" : "";
+    if (row.style.display !== nextDisplay) {
+      row.style.display = nextDisplay;
+    }
   }
 
   function refreshTopicEntryFilters() {

@@ -345,10 +345,33 @@
     "device_id"
   ];
 
-  const commentCache = new Map();
-  const emojiCache = new Map();
-  const userLevelCache = new Map();
-  const aiSummaryCache = new Map();
+  // 有界缓存：避免长时间浏览时 Map 无上限增长（原实现只增不减，导致内存与 GC 压力）。
+  function createBoundedMap(limit) {
+    const map = new Map();
+    const originalSet = map.set.bind(map);
+    map.set = function (key, value) {
+      if (map.has(key)) {
+        map.delete(key);
+      }
+      originalSet(key, value);
+      if (map.size > limit) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey);
+        }
+      }
+      return map;
+    };
+    return map;
+  }
+  const COMMENT_CACHE_MAX = 300;
+  const EMOJI_CACHE_MAX = 200;
+  const USER_LEVEL_CACHE_MAX = 1000;
+  const AI_SUMMARY_CACHE_MAX = 200;
+  const commentCache = createBoundedMap(COMMENT_CACHE_MAX);
+  const emojiCache = createBoundedMap(EMOJI_CACHE_MAX);
+  const userLevelCache = createBoundedMap(USER_LEVEL_CACHE_MAX);
+  const aiSummaryCache = createBoundedMap(AI_SUMMARY_CACHE_MAX);
   const aiSummaryChatSending = new Set();
   const blockedKeywordHitKeys = new Set();
   const linkPageCommentTimeCache = new WeakMap();
@@ -8855,7 +8878,10 @@
     try {
       const observer = new PerformanceObserver((list) => {
         list.getEntries().forEach((entry) => {
-          captureApiParams(entry.name);
+          const name = entry.name;
+          if (name && (name.startsWith(API_ORIGIN) || name.startsWith(WORKSHOP_API_ORIGIN))) {
+            captureApiParams(name);
+          }
         });
       });
       observer.observe({ type: "resource", buffered: true });
@@ -8870,7 +8896,10 @@
     }
 
     window.performance.getEntriesByType("resource").forEach((entry) => {
-      captureApiParams(entry.name);
+      const name = entry.name;
+      if (name && (name.startsWith(API_ORIGIN) || name.startsWith(WORKSHOP_API_ORIGIN))) {
+        captureApiParams(name);
+      }
     });
   }
 
@@ -12979,8 +13008,13 @@
     }
 
     const shouldHide = shouldHideFeedItem(item);
-    row.hidden = shouldHide;
-    row.style.display = shouldHide ? "none" : "";
+    if (row.hidden !== shouldHide) {
+      row.hidden = shouldHide;
+    }
+    const nextDisplay = shouldHide ? "none" : "";
+    if (row.style.display !== nextDisplay) {
+      row.style.display = nextDisplay;
+    }
   }
 
   function refreshTopicEntryFilters() {
@@ -14152,7 +14186,10 @@
 
     const height = Math.ceil(item.getBoundingClientRect().height);
     if (height > 0) {
-      row.style.setProperty("--better-row-height", `${height}px`);
+      const nextValue = `${height}px`;
+      if (row.style.getPropertyValue("--better-row-height") !== nextValue) {
+        row.style.setProperty("--better-row-height", nextValue);
+      }
     }
   }
 
@@ -14189,6 +14226,18 @@
       image.addEventListener("error", () => syncRowHeight(row), { once: true });
     });
     scheduleRowHeightSync(row);
+  }
+
+  // 离开信息流/路由切换时释放观察器，避免已移除节点被 ResizeObserver/IntersectionObserver 长期强引用。
+  function releaseFeedObservers() {
+    if (rowResizeObserver) {
+      rowResizeObserver.disconnect();
+      rowResizeObserver = null;
+    }
+    if (previewObserver) {
+      previewObserver.disconnect();
+      previewObserver = null;
+    }
   }
 
   function getRowFeedItem(row) {
@@ -14323,10 +14372,13 @@
   }
 
   function updateFeedItemFallbackImages(linkId, detail) {
-    document.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
-      if (getLinkIdFromItem(item) === String(linkId)) {
-        ensureFeedItemFallbackImages(item, detail);
-      }
+    const id = String(linkId);
+    if (!id) {
+      return;
+    }
+    // 增强时已写入 data-bxh-link-id，这里精确查找对应帖子，避免每次缓存更新全量扫描（原为 O(N)）。
+    document.querySelectorAll(`[data-bxh-link-id="${id}"]`).forEach((item) => {
+      ensureFeedItemFallbackImages(item, detail);
     });
   }
 
@@ -14343,6 +14395,7 @@
       return;
     }
 
+    item.dataset.bxhLinkId = linkId;
     bindFeedItemActions(item, linkId);
     ensureAiSummaryButton(item);
     ensureFeedItemUserLevel(item);
@@ -14373,9 +14426,14 @@
   }
 
   function enhanceFeed() {
-    const items = document.querySelectorAll(FEED_ITEM_SELECTOR);
-    items.forEach(enhanceFeedItem);
-    refreshFeedItemFilters();
+    // 只增强尚未处理的新帖子；已增强项由各自的事件/缓存回调增量更新。
+    // 原实现每次都对全部帖子 forEach 并 refreshFeedItemFilters，开销随已加载帖子数 O(N) 增长，是越用越卡的主因。
+    document.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
+      if (item.closest(`.${ROW_CLASS}`)) {
+        return;
+      }
+      enhanceFeedItem(item);
+    });
   }
 
   function refreshFeedItemFilters() {
@@ -19526,6 +19584,7 @@
       closeTopicBlockMenu();
       restoreLinkPageRelatedContent();
       resetBrowseHistoryRecordState();
+      releaseFeedObservers();
       lastHandledLinkPagePath = "";
       return;
     }
@@ -19547,6 +19606,7 @@
     moveSearchHotListToLeftSidebar();
     removeRightContent();
     if (isLinkPage()) {
+      releaseFeedObservers();
       if (isNewLinkPage) {
         removeLinkPageRelatedContent();
       }
@@ -19582,6 +19642,18 @@
       handlePage();
       handlingPage = false;
     });
+  }
+
+  // 合并高频 DOM 变动导致的重扫，避免每个微小的 childList 变化都全量重跑 handlePage。
+  let mutationRefreshTimer = null;
+  function scheduleMutationRefresh() {
+    if (mutationRefreshTimer) {
+      return;
+    }
+    mutationRefreshTimer = window.setTimeout(() => {
+      mutationRefreshTimer = null;
+      scheduleHandlePage();
+    }, 200);
   }
 
   function scheduleHandlePageAfterRoute() {
@@ -19697,7 +19769,7 @@
       }
       if (isLinkPage()) {
         if (shouldRefreshHeaderChromeForMutations(mutations)) {
-          scheduleHandlePage();
+          scheduleMutationRefresh();
         }
         if (shouldRefreshLinkPageForMutations(mutations)) {
           scheduleLinkPageFilterRefresh();
@@ -19706,13 +19778,12 @@
       }
 
       if (shouldRefreshHomePageForMutations(mutations)) {
-        scheduleHandlePage();
+        scheduleMutationRefresh();
         scheduleLinkPageFilterRefresh();
       }
     });
     observer.observe(document.documentElement, {
       childList: true,
-      characterData: true,
       subtree: true
     });
   }
@@ -19946,16 +20017,22 @@
         positionReplyEmojiPanel(form);
       }
     });
+    let scrollRepositionFrame = 0;
     window.addEventListener("scroll", (event) => {
       if (event.target instanceof Element && event.target.closest(".better-comment-preview__emoji-panel")) {
         return;
       }
-
-      const form = getOpenReplyEmojiForm();
-      if (form) {
-        positionReplyEmojiPanel(form);
+      if (scrollRepositionFrame) {
+        return;
       }
-    }, true);
+      scrollRepositionFrame = window.requestAnimationFrame(() => {
+        scrollRepositionFrame = 0;
+        const form = getOpenReplyEmojiForm();
+        if (form) {
+          positionReplyEmojiPanel(form);
+        }
+      });
+    }, { capture: true, passive: true });
   }
 
   function installAiSettingsSync() {

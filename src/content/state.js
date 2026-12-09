@@ -157,10 +157,33 @@
     "device_id"
   ];
 
-  const commentCache = new Map();
-  const emojiCache = new Map();
-  const userLevelCache = new Map();
-  const aiSummaryCache = new Map();
+  // 有界缓存：避免长时间浏览时 Map 无上限增长（原实现只增不减，导致内存与 GC 压力）。
+  function createBoundedMap(limit) {
+    const map = new Map();
+    const originalSet = map.set.bind(map);
+    map.set = function (key, value) {
+      if (map.has(key)) {
+        map.delete(key);
+      }
+      originalSet(key, value);
+      if (map.size > limit) {
+        const oldestKey = map.keys().next().value;
+        if (oldestKey !== undefined) {
+          map.delete(oldestKey);
+        }
+      }
+      return map;
+    };
+    return map;
+  }
+  const COMMENT_CACHE_MAX = 300;
+  const EMOJI_CACHE_MAX = 200;
+  const USER_LEVEL_CACHE_MAX = 1000;
+  const AI_SUMMARY_CACHE_MAX = 200;
+  const commentCache = createBoundedMap(COMMENT_CACHE_MAX);
+  const emojiCache = createBoundedMap(EMOJI_CACHE_MAX);
+  const userLevelCache = createBoundedMap(USER_LEVEL_CACHE_MAX);
+  const aiSummaryCache = createBoundedMap(AI_SUMMARY_CACHE_MAX);
   const aiSummaryChatSending = new Set();
   const blockedKeywordHitKeys = new Set();
   const linkPageCommentTimeCache = new WeakMap();
