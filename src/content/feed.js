@@ -167,11 +167,8 @@
 
   function renderLinkedPreviews(linkId) {
     const state = commentCache.get(linkId);
-    document.querySelectorAll(`.${PREVIEW_CLASS}`).forEach((node) => {
-      if (node.dataset.linkId !== linkId) {
-        return;
-      }
-
+    const previewSelector = `.${PREVIEW_CLASS}[data-link-id="${linkId}"]`;
+    document.querySelectorAll(previewSelector).forEach((node) => {
       const list = node.querySelector(".better-comment-preview__list");
       const scrollTop = list?.scrollTop || 0;
       renderPreview(node, state);
@@ -180,7 +177,6 @@
         nextList.scrollTop = scrollTop;
       }
     });
-    syncCyToggleControls();
   }
 
   function renderAllPreviews() {
@@ -1852,17 +1848,37 @@
     reloadPreviewComments(preview);
   }
 
+  function unloadPreviewComments(preview) {
+    if (!preview || preview.dataset.previewUnloaded === "1") {
+      return;
+    }
+    if (!preview.querySelector(".better-comment-preview__list")) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && preview.contains(active) && active.matches("input, textarea, [contenteditable='true']")) {
+      return;
+    }
+    preview.dataset.previewUnloaded = "1";
+    preview.innerHTML = '<div class="better-comment-preview__loading">评论已收起，回到此处自动加载</div>';
+  }
+
   function observePreview(preview) {
     if (!previewObserver) {
+      // 不再加载后就 unobserve：离开视口一定距离后释放整份评论 DOM，
+      // 回来时从 commentCache 直接重渲染，避免无限滚动把评论 DOM 全留在页面上。
       previewObserver = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
+          const target = entry.target;
           if (entry.isIntersecting) {
-            loadPreviewComments(entry.target);
-            previewObserver.unobserve(entry.target);
+            target.dataset.previewUnloaded = "0";
+            loadPreviewComments(target);
+          } else {
+            unloadPreviewComments(target);
           }
         });
       }, {
-        rootMargin: "300px"
+        rootMargin: "800px 0px"
       });
     }
 

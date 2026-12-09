@@ -10637,8 +10637,8 @@
     `;
   }
 
-  function syncCyToggleControls() {
-    document.querySelectorAll(".better-comment-preview__cy-toggle").forEach((toggle) => {
+  function syncCyToggleControls(root = document) {
+    root.querySelectorAll(".better-comment-preview__cy-toggle").forEach((toggle) => {
       toggle.setAttribute("aria-pressed", hideCyComments ? "true" : "false");
       toggle.setAttribute("title", hideCyComments ? "显示插眼评论" : "屏蔽插眼评论");
     });
@@ -10714,6 +10714,7 @@
   }
 
   function renderPreview(preview, state) {
+    preview.dataset.previewUnloaded = "0";
     const linkId = preview.dataset.linkId || "";
     const count = state?.commentCount || preview.dataset.commentCount || "0";
     const allCommentGroups = state?.commentGroups || [];
@@ -10751,7 +10752,7 @@
       ${renderPostCommentForm(state)}
     `;
     preview.querySelectorAll(".better-comment-preview__text, .better-comment-preview__reply-text").forEach(updateExpandButton);
-    syncCyToggleControls();
+    syncCyToggleControls(preview);
     bindPreviewActions(preview);
     bindPreviewListScroll(preview);
     scheduleRowHeightSync(preview.closest(`.${ROW_CLASS}`));
@@ -11093,11 +11094,8 @@
 
   function renderLinkedPreviews(linkId) {
     const state = commentCache.get(linkId);
-    document.querySelectorAll(`.${PREVIEW_CLASS}`).forEach((node) => {
-      if (node.dataset.linkId !== linkId) {
-        return;
-      }
-
+    const previewSelector = `.${PREVIEW_CLASS}[data-link-id="${linkId}"]`;
+    document.querySelectorAll(previewSelector).forEach((node) => {
       const list = node.querySelector(".better-comment-preview__list");
       const scrollTop = list?.scrollTop || 0;
       renderPreview(node, state);
@@ -11106,7 +11104,6 @@
         nextList.scrollTop = scrollTop;
       }
     });
-    syncCyToggleControls();
   }
 
   function renderAllPreviews() {
@@ -12778,17 +12775,37 @@
     reloadPreviewComments(preview);
   }
 
+  function unloadPreviewComments(preview) {
+    if (!preview || preview.dataset.previewUnloaded === "1") {
+      return;
+    }
+    if (!preview.querySelector(".better-comment-preview__list")) {
+      return;
+    }
+    const active = document.activeElement;
+    if (active && preview.contains(active) && active.matches("input, textarea, [contenteditable='true']")) {
+      return;
+    }
+    preview.dataset.previewUnloaded = "1";
+    preview.innerHTML = '<div class="better-comment-preview__loading">评论已收起，回到此处自动加载</div>';
+  }
+
   function observePreview(preview) {
     if (!previewObserver) {
+      // 不再加载后就 unobserve：离开视口一定距离后释放整份评论 DOM，
+      // 回来时从 commentCache 直接重渲染，避免无限滚动把评论 DOM 全留在页面上。
       previewObserver = new IntersectionObserver((entries) => {
         entries.forEach((entry) => {
+          const target = entry.target;
           if (entry.isIntersecting) {
-            loadPreviewComments(entry.target);
-            previewObserver.unobserve(entry.target);
+            target.dataset.previewUnloaded = "0";
+            loadPreviewComments(target);
+          } else {
+            unloadPreviewComments(target);
           }
         });
       }, {
-        rootMargin: "300px"
+        rootMargin: "800px 0px"
       });
     }
 
@@ -19940,13 +19957,11 @@
   }
 
   function shouldRefreshHomePageForMutations(mutations) {
+    // 只对页面级容器变化做整页重算；帖子/评论批次由增量增强处理，
+    // 否则无限滚动时每加载一批都会触发一次全量 handlePage。
     const homeStructureSelector = [
-      FEED_ITEM_SELECTOR,
-      `.${ROW_CLASS}`,
       ".hb-bbs-home",
-      ".bbs-home__content-list",
-      ".bbs-home__content-item",
-      ".bbs-content__video_wrapper"
+      ".bbs-home__content-list"
     ].join(", ");
 
     return mutations.some((mutation) => {
@@ -19955,24 +19970,84 @@
     });
   }
 
+  let pendingFeedEnhanceFrame = 0;
+  const pendingFeedEnhanceNodes = new Set();
+
+  function isBxhOwnedNode(node) {
+    const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+    if (!element) {
+      return false;
+    }
+    return element.classList.contains(ROW_CLASS)
+      || element.classList.contains(PREVIEW_CLASS)
+      || Boolean(element.closest(`.${ROW_CLASS}`));
+  }
+
+  function collectAddedFeedItems(mutations) {
+    const items = new Set();
+    mutations.forEach((mutation) => {
+      mutation.addedNodes.forEach((node) => {
+        if (node?.nodeType !== Node.ELEMENT_NODE || isBxhOwnedNode(node)) {
+          return;
+        }
+        if (node.matches(FEED_ITEM_SELECTOR)) {
+          items.add(node);
+        }
+        node.querySelectorAll(FEED_ITEM_SELECTOR).forEach((item) => {
+          if (!isBxhOwnedNode(item)) {
+            items.add(item);
+          }
+        });
+      });
+    });
+    return items;
+  }
+
+  function scheduleEnhanceFeedItems(items) {
+    items.forEach((item) => pendingFeedEnhanceNodes.add(item));
+    if (pendingFeedEnhanceFrame) {
+      return;
+    }
+    pendingFeedEnhanceFrame = window.requestAnimationFrame(() => {
+      pendingFeedEnhanceFrame = 0;
+      const batch = [...pendingFeedEnhanceNodes];
+      pendingFeedEnhanceNodes.clear();
+      batch.forEach((item) => {
+        if (!item.isConnected || item.closest(`.${ROW_CLASS}`) || item.dataset.bxhDuplicateLinkId) {
+          return;
+        }
+        enhanceFeedItem(item);
+      });
+    });
+  }
+
   function observePage() {
     const observer = new MutationObserver((mutations) => {
       if (handlingPage) {
         return;
       }
+      // 忽略扩展自己插入/重渲染的节点，避免观察器被自身改动反复触发。
+      const relevantMutations = mutations.filter((mutation) => !isBxhOwnedNode(mutation.target));
+      if (!relevantMutations.length) {
+        return;
+      }
       if (isLinkPage()) {
-        if (shouldRefreshHeaderChromeForMutations(mutations)) {
+        if (shouldRefreshHeaderChromeForMutations(relevantMutations)) {
           scheduleMutationRefresh();
         }
-        if (shouldRefreshLinkPageForMutations(mutations)) {
+        if (shouldRefreshLinkPageForMutations(relevantMutations)) {
           scheduleLinkPageFilterRefresh();
         }
         return;
       }
 
-      if (shouldRefreshHomePageForMutations(mutations)) {
+      // 新增帖子直接增量增强，避免每次下拉都全量重扫。
+      const addedFeedItems = collectAddedFeedItems(relevantMutations);
+      if (addedFeedItems.size) {
+        scheduleEnhanceFeedItems(addedFeedItems);
+      }
+      if (shouldRefreshHomePageForMutations(relevantMutations)) {
         scheduleMutationRefresh();
-        scheduleLinkPageFilterRefresh();
       }
     });
     observer.observe(document.documentElement, {
