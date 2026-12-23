@@ -14028,12 +14028,34 @@
   // —— 首页推荐去重：同一 linkId 在 3 天内只展示一次，减少“过几天又推同样内容”。 ——
   const BXH_FEED_DEDUPE_STORAGE_KEY = "bxh.feedDedupe.seen.v1";
   const BXH_FEED_DEDUPE_ENABLED_KEY = "bxh.feedDedupe.enabled";
-  const BXH_FEED_DEDUPE_TTL_DAYS = 3;
-  const BXH_FEED_DEDUPE_MAX_ENTRIES = 800;
+  const BXH_FEED_DEDUPE_TTL_DAYS = 36500; // 长期记忆已看过的帖子，避免几天后又推荐同一篇
+  const BXH_FEED_DEDUPE_MAX_ENTRIES = 20000;
+  // 去重后整屏可见条数低于该值时才兜底回放重复帖；设为 0 表示永不回放（可能空屏）。
+  const BXH_FEED_DEDUPE_MIN_VISIBLE = 1;
+  const BXH_FEED_DEDUPE_REVEAL_COUNT = 1;
   const bxhFeedDedupeTtlMs = BXH_FEED_DEDUPE_TTL_DAYS * 86400000;
   const bxhFeedDedupeSession = new Set();
   let bxhFeedDedupeSeen = loadBxhFeedDedupeSeen();
   let bxhFeedDedupeSaveTimer = 0;
+  // 页面隐藏/卸载时立即落盘，避免快速刷新丢失本次已看标记导致重复帖重现。
+  window.addEventListener("pagehide", () => {
+    if (bxhFeedDedupeSaveTimer) {
+      window.clearTimeout(bxhFeedDedupeSaveTimer);
+      bxhFeedDedupeSaveTimer = 0;
+    }
+    try {
+      const now = Date.now();
+      const entries = [...bxhFeedDedupeSeen.entries()]
+        .filter((entry) => now - entry[1] < bxhFeedDedupeTtlMs)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, BXH_FEED_DEDUPE_MAX_ENTRIES);
+      const data = {};
+      entries.forEach((entry) => { data[entry[0]] = entry[1]; });
+      window.localStorage.setItem(BXH_FEED_DEDUPE_STORAGE_KEY, JSON.stringify(data));
+    } catch (error) {
+      // 忽略写入异常
+    }
+  });
 
   function isBxhFeedDedupeEnabled() {
     try {
@@ -14149,11 +14171,11 @@
     const visibleCount = [...document.querySelectorAll("." + ROW_CLASS)]
       .filter((row) => !row.classList.contains("better-xiaoheihe-feed-row--dedupe-hidden") && row.style.display !== "none")
       .length;
-    if (visibleCount >= 4) {
+    if (visibleCount >= BXH_FEED_DEDUPE_MIN_VISIBLE) {
       return;
     }
     // 整屏几乎都被去重掉时，放回最近若干条，避免首页看起来是空的。
-    hidden.slice(0, 8).forEach((item) => revealBxhFeedDuplicateItem(item));
+    hidden.slice(0, BXH_FEED_DEDUPE_REVEAL_COUNT).forEach((item) => revealBxhFeedDuplicateItem(item));
   }
 
   function hideBxhFeedDuplicateItem(item, linkId) {
