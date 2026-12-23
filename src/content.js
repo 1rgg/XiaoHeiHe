@@ -14185,6 +14185,24 @@
     target.style.setProperty("display", "none", "important");
   }
 
+  // 设置面板“推荐去重”开关：仅写页面 localStorage，关闭时立即放回已隐藏重复帖。
+  function setBxhFeedDedupeEnabled(enabled) {
+    try {
+      window.localStorage.setItem(BXH_FEED_DEDUPE_ENABLED_KEY, enabled ? "1" : "0");
+    } catch (error) {
+      // 忽略写入异常
+    }
+    if (!enabled) {
+      // 关闭去重时立即把已隐藏的重复帖放回；重新开启后刷新页面生效。
+      document.querySelectorAll("[data-bxh-duplicate-link-id]").forEach((item) => {
+        revealBxhFeedDuplicateItem(item);
+      });
+    }
+    if (typeof renderSettingsPanel === "function") {
+      renderSettingsPanel();
+    }
+  }
+
   function bindFeedItemActions(item, linkId) {
     if (item.dataset.betterActionsBound === "1") {
       return;
@@ -15328,6 +15346,14 @@
               <span class="better-settings__level-switch" aria-hidden="true"></span>
             </button>
           </div>
+          <div class="better-settings__visibility-item">
+            <div class="better-settings__visibility-copy">
+              <div class="better-settings__section-title">推荐去重</div>
+            </div>
+            <button class="better-settings__visibility-toggle better-settings__feed-dedupe-toggle" type="button" role="switch" aria-checked="${isBxhFeedDedupeEnabled() ? "true" : "false"}" aria-label="${isBxhFeedDedupeEnabled() ? "关闭首页推荐去重" : "开启首页推荐去重"}" title="${isBxhFeedDedupeEnabled() ? "关闭首页推荐去重" : "开启首页推荐去重"}">
+              <span class="better-settings__level-switch" aria-hidden="true"></span>
+            </button>
+          </div>
         </div>
       </div>
       <div class="better-settings__external-links">
@@ -15750,6 +15776,12 @@
       const recommendedCommunitiesToggleButton = event.target.closest(".better-settings__recommended-communities-toggle");
       if (recommendedCommunitiesToggleButton && panel.contains(recommendedCommunitiesToggleButton)) {
         setRecommendedCommunitiesDisabled(!recommendedCommunitiesDisabled);
+        return;
+      }
+
+      const feedDedupeToggleButton = event.target.closest(".better-settings__feed-dedupe-toggle");
+      if (feedDedupeToggleButton && panel.contains(feedDedupeToggleButton)) {
+        setBxhFeedDedupeEnabled(!isBxhFeedDedupeEnabled());
         return;
       }
 

@@ -104,6 +104,12 @@
         return;
       }
 
+      const feedDedupeToggleButton = event.target.closest(".better-settings__feed-dedupe-toggle");
+      if (feedDedupeToggleButton && panel.contains(feedDedupeToggleButton)) {
+        setBxhFeedDedupeEnabled(!isBxhFeedDedupeEnabled());
+        return;
+      }
+
       const resetPromptButton = event.target.closest(".better-settings__ai-reset-prompt");
       if (resetPromptButton && panel.contains(resetPromptButton)) {
         const promptInput = panel.querySelector(".better-settings__ai-summary-prompt");

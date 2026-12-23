@@ -160,6 +160,24 @@
     target.style.setProperty("display", "none", "important");
   }
 
+  // 设置面板“推荐去重”开关：仅写页面 localStorage，关闭时立即放回已隐藏重复帖。
+  function setBxhFeedDedupeEnabled(enabled) {
+    try {
+      window.localStorage.setItem(BXH_FEED_DEDUPE_ENABLED_KEY, enabled ? "1" : "0");
+    } catch (error) {
+      // 忽略写入异常
+    }
+    if (!enabled) {
+      // 关闭去重时立即把已隐藏的重复帖放回；重新开启后刷新页面生效。
+      document.querySelectorAll("[data-bxh-duplicate-link-id]").forEach((item) => {
+        revealBxhFeedDuplicateItem(item);
+      });
+    }
+    if (typeof renderSettingsPanel === "function") {
+      renderSettingsPanel();
+    }
+  }
+
   function bindFeedItemActions(item, linkId) {
     if (item.dataset.betterActionsBound === "1") {
       return;
